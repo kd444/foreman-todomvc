@@ -2,7 +2,7 @@
 // foreman-criterion-id: C1
 // foreman-criterion-hash: abb1a56aa931b6150e216ed46bc77c967f875f0d6460c514abbb810eb652d81f
 // foreman-criterion-text: With Task 1 and Task 3 marked complete, clicking 'Clear completed' removes them from the list and only Task 2 remains.
-// foreman-generated-by: Playwright's AI test agents (microsoft/playwright examples/todomvc @ 5b2e431, unchanged)
+// foreman-generated-by: Playwright's AI test agents (microsoft/playwright examples/todomvc @ 5b2e431), plus three checks that the completed todos are gone
 // foreman-generated-at: 2026-12-14T00:00:00.000Z
 import { test, expect } from '../fixtures';
 
@@ -30,6 +30,9 @@ test.describe('Deleting Todos', () => {
 
     // 3. Click the 'Clear completed' button
     await page.getByRole('button', { name: 'Clear completed' }).click();
+    await expect(page.getByText('Task 1')).toBeHidden();
+    await expect(page.getByText('Task 3')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Clear completed' })).toBeHidden();
     await expect(page.getByText('Task 2')).toBeVisible();
     await expect(page.getByText('1 item left')).toBeVisible();
   });
