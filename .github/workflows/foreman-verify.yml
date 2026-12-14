@@ -1,0 +1,173 @@
+name: Foreman Verify
+# A run started from Jira carries Agent Foreman's id for it in its title, so Foreman finds exactly
+# its own run even when several people press Re-run at once. Other runs keep the default title.
+run-name: ${{ inputs.foreman_run_id && format('Foreman Verify {0}', inputs.foreman_run_id) || '' }}
+
+on:
+  push:
+  pull_request:
+  # Lets Agent Foreman's "Re-run Cn" button in Jira start a run.
+  workflow_dispatch:
+    inputs:
+      foreman_run_id:
+        description: Set by Agent Foreman to find this run again
+        required: false
+        type: string
+      criterion:
+        description: Only this criterion test (for example C5); all of them when empty
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    name: discover criteria
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        env:
+          FOREMAN_ONLY: ${{ inputs.criterion }}
+        run: node foreman/list-criteria.mjs >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: discover
+    # The job name carries the criterion id and hash so the public jobs API exposes
+    # per-criterion PASS/FAIL tied to a specific criterion version.
+    name: verify ${{ matrix.id }} criterion:${{ matrix.hash12 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.discover.outputs.matrix) }}
+    env:
+      CI: "true"
+      FOREMAN_CRITERION_ID: ${{ matrix.id }}
+      FOREMAN_TEST_FILE: ${{ matrix.file }}
+      FOREMAN_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      FOREMAN_SABOTAGE: ${{ matrix.sabotage }}
+      # Where your app listens during the test (repository variable FOREMAN_APP_URL to change it).
+      FOREMAN_APP_URL: ${{ vars.FOREMAN_APP_URL || 'http://localhost:3000' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: the base-build attack needs the commit before the test was added.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # npm, yarn or pnpm, whichever lockfile the repo has.
+      - name: Install dependencies
+        run: |
+          if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then corepack enable && yarn install --frozen-lockfile
+          else npm ci; fi
+      - run: npx playwright install --with-deps chromium
+      # ffmpeg for the Proof Replay clip, installed in the background while the test and attacks
+      # run, so it never delays the verdict.
+      - name: Prepare Proof Replay
+        run: nohup sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core > "$RUNNER_TEMP/replay-deps.log" 2>&1 &
+      # Services from other repos the checkout depends on (foreman.deps.json), started at their
+      # current commit. The commits used are logged as FOREMAN-DEPENDS lines that Agent Foreman
+      # stores with the proof, so a later change in those repos flags the proven criteria.
+      - name: Start dependencies
+        if: hashFiles('foreman.deps.json') != ''
+        env:
+          DEPS_KEY: ${{ secrets.FOREMAN_DEPS_SSH_KEY }}
+        run: node foreman/start-deps.mjs
+      - name: Run criterion test
+        id: test
+        run: npx playwright test "$FOREMAN_TEST_FILE"
+      # Attacks: Foreman only trusts a passing test that can also fail. The sabotage step
+      # SUCCEEDS only when the test FAILS on an assertion with the promised text removed; it FAILS
+      # (printing FOREMAN-HOLLOW) when the test still passes. The base step only reports.
+      # Step names are read by the Agent Foreman Forge app; keep them in sync.
+      # The app's own code ran during the test above. Put Foreman's scripts back exactly as they are
+      # on the default branch, and the tests exactly as they are in this commit, before trying to
+      # make the test fail. Attacking the committed test (not main's) means an edited test, for
+      # example one a healer agent changed, is judged before anyone can approve it. Agent Foreman
+      # still refuses evidence from a commit whose tests differ from the approved ones.
+      - name: Restore Foreman files
+        if: success()
+        run: |
+          # Clear foreman/ first, so a file that exists only on the branch can't survive the restore.
+          rm -rf foreman
+          git checkout "origin/${{ github.event.repository.default_branch }}" -- $(for f in foreman package.json package-lock.json yarn.lock pnpm-lock.yaml playwright.config.ts playwright.config.js playwright.config.mjs playwright.config.cjs; do git cat-file -e "origin/${{ github.event.repository.default_branch }}:$f" 2>/dev/null && echo "$f"; done)
+          git checkout HEAD -- tests/foreman
+      - name: "Counter-take: sabotaged page"
+        id: sabotage
+        if: success() && matrix.sabotage != '[]'
+        run: node foreman/counter-take.mjs sabotage
+      # API promises in the criterion (`POST /api/x $.field == value`): the same test again with
+      # that value changed in the API's JSON answer. Succeeds only if the test fails on an assertion.
+      - name: "Counter-take: mutated response"
+        if: success() && matrix.api && matrix.api != '[]'
+        env:
+          FOREMAN_API_TARGETS: ${{ matrix.api }}
+        run: node foreman/counter-take.mjs api
+      # Controls the criterion promises work ("clicks 'Clear completed'"): the same test again with that
+      # control on screen but doing nothing. Succeeds only if the test fails on an assertion.
+      - name: "Counter-take: dead control"
+        id: click
+        if: success() && matrix.click && matrix.click != '[]'
+        env:
+          FOREMAN_CLICK_TARGETS: ${{ matrix.click }}
+        run: node foreman/counter-take.mjs click
+      - name: Find base build
+        id: base
+        if: success()
+        run: |
+          added=$(git log --diff-filter=A --format=%H -- "$FOREMAN_TEST_FILE" | tail -1)
+          parent=$(git rev-parse --verify --quiet "${added}^" || true)
+          echo "sha=$parent" >> "$GITHUB_OUTPUT"
+          echo "Test added in ${added:-unknown}; base build: ${parent:-none (test was added with the first commit)}"
+      - name: "Counter-take: base build"
+        if: success() && steps.base.outputs.sha != ''
+        run: |
+          git worktree add --detach ../foreman-base "${{ steps.base.outputs.sha }}"
+          echo "${{ steps.base.outputs.sha }}" > ../foreman-base/.foreman-base-sha
+          mkdir -p "../foreman-base/$(dirname "$FOREMAN_TEST_FILE")"
+          cp "$FOREMAN_TEST_FILE" "../foreman-base/$FOREMAN_TEST_FILE"
+          cp playwright.config.* ../foreman-base/
+          ln -s "$PWD/node_modules" ../foreman-base/node_modules
+          node foreman/counter-take.mjs base ../foreman-base
+      # A looping side-by-side clip of the two recordings above (real page | promised text erased),
+      # shown in the Done Contract panel. Only a picture of the evidence: it never fails the job,
+      # and it runs the default branch's script from outside the workspace.
+      - name: Proof Reel
+        if: always() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure')
+        env:
+          FOREMAN_REAL_OUTCOME: ${{ steps.test.outcome }}
+          FOREMAN_SABOTAGE_OUTCOME: ${{ steps.sabotage.outcome }}
+          FOREMAN_CLICK: ${{ matrix.click }}
+          FOREMAN_CLICK_OUTCOME: ${{ steps.click.outcome }}
+        run: |
+          for i in $(seq 1 90); do command -v ffprobe >/dev/null && break; sleep 2; done
+          git show "origin/${{ github.event.repository.default_branch }}:foreman/proof-reel.mjs" > "$RUNNER_TEMP/proof-reel.mjs" || exit 0
+          node "$RUNNER_TEMP/proof-reel.mjs" . foreman-report/proof-reel.webp || true
+      # Fails if anything changed Foreman's files or the committed tests, or added npm config, while the job ran.
+      # Agent Foreman refuses a run whose Integrity check did not succeed.
+      - name: Integrity check
+        if: always()
+        run: |
+          git diff --exit-code "origin/${{ github.event.repository.default_branch }}" -- $(for f in foreman package.json package-lock.json yarn.lock pnpm-lock.yaml playwright.config.ts playwright.config.js playwright.config.mjs playwright.config.cjs; do git cat-file -e "origin/${{ github.event.repository.default_branch }}:$f" 2>/dev/null && echo "$f"; done)
+          git diff --exit-code HEAD -- tests/foreman
+          test ! -e .npmrc && test ! -e .yarnrc && test ! -e .yarnrc.yml
+      - name: Job summary
+        if: always()
+        run: node foreman/summary.mjs >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload screenshots, video and trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: foreman-${{ matrix.id }}-${{ matrix.hash12 }}
+          path: |
+            test-results/
+            playwright-report/
+            foreman-report/
+          retention-days: 90

@@ -1,0 +1,15 @@
+{
+  "name": "foreman-todomvc",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Playwright's own TodoMVC example, with tests written by Playwright's AI test agents, checked by Agent Foreman.",
+  "scripts": {
+    "start": "node server.js",
+    "test:foreman": "playwright test tests/foreman",
+    "test:all": "playwright test --config playwright.all.config.ts"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}
