@@ -57,6 +57,8 @@ We then ran Foreman on every test in the example, not just the one above: [branc
 
 ## How it works
 
+This section follows the single-test walkthrough, where Playwright's *Clear completed* test is **C1**. In the all-23 audit above, the same test is **C17**.
+
 - The Jira ticket's acceptance criterion is the promise: *With Task 1 and Task 3 marked complete, clicking 'Clear completed' removes them from the list and only Task 2 remains.*
 - `tests/foreman/C1.spec.ts` is Playwright's test, unchanged except for a header that ties it to that criterion.
 - `.github/workflows/foreman-verify.yml` runs the test on the real app in GitHub Actions. Then it runs the same test again with the promised control on screen but doing nothing (`foreman/counter-take.mjs click`: a click on that button is swallowed before the app sees it, and Foreman counts the swallowed clicks so a break that never happened is never called hollow).
