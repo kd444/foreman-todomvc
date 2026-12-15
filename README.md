@@ -14,6 +14,10 @@ The plan says: click 'Clear completed', and Task 1 and Task 3 are removed from t
 | 'Clear completed' made to do nothing | same test | **still passes: HOLLOW** |
 | 'Clear completed' made to do nothing | same test plus three checks that Task 1, Task 3 and the button are gone | fails: **PROVEN** |
 
+Both runs are real: the red run [49415021672](https://github.com/kd444/foreman-todomvc/actions/runs/49415021672) is the HOLLOW verdict on Playwright's own test (red on purpose: the test passed when it should have failed), and the green run [49417694703](https://github.com/kd444/foreman-todomvc/actions/runs/49417694703) is the strengthened test.
+
+Part of Agent Foreman: [the Jira app](https://github.com/kd444/agent-foreman) · [demo app and CI kit](https://github.com/kd444/foreman-demo-app) · [no-install trial](https://kd444.github.io/foreman-demo-app/try/).
+
 ## How it works
 
 - The Jira ticket's acceptance criterion is the promise: *With Task 1 and Task 3 marked complete, clicking 'Clear completed' removes them from the list and only Task 2 remains.*
